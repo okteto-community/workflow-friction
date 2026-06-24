@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slow-service
+  labels:
+    app: slow-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: slow-service
+  template:
+    metadata:
+      labels:
+        app: slow-service
+    spec:
+      containers:
+        - name: slow-service
+          image: {{ .Values.slow_service.image }}
+          command:
+            - sh
+            - -c
+            - |
+              echo "NSO: initializing packages..."
+              sleep {{ .Values.slow_service.startupDelaySeconds }}
+              echo "NSO: ready"
+              touch /tmp/ready
+              tail -f /dev/null
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - test -f /tmp/ready
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 30
+          volumeMounts:
+            - name: slow-service-data
+              mountPath: /slow-service/data
+      volumes:
+        - name: slow-service-data
+          persistentVolumeClaim:
+            claimName: slow-service-data

@@ -1,0 +1,45 @@
+deploy:
+  commands:
+    - helm upgrade --install app charts/app
+
+    # BUG: default kubectl wait timeout is 30s — NSO takes 3+ minutes to start.
+    # This will fail, skipping the test data load step below entirely.
+    - kubectl wait --for=create pod -l app=slow-service --timeout=1m
+    - kubectl wait --for=condition=ready pod -l app=slow-service --timeout=30s
+
+    # This step gets skipped whenever the wait above times out.
+    - kubectl wait --for=create pod -l app=backend --timeout=1m
+    - kubectl wait --for=condition=ready pod -l app=backend --timeout=2m
+    - kubectl exec deploy/backend -c backend -- sh -c "PYTHONPATH=/app-deps python /app/load_test_data.py"
+
+destroy:
+  commands:
+    # --wait makes the race condition deterministic: it blocks until all
+    # helm-managed resources are fully deleted, including the standalone
+    # slow-service-data PVC. By the time kubectl delete pvc slow-service-data runs below,
+    # it is guaranteed to already be gone.
+    - helm uninstall app --wait
+
+    # StatefulSet PVCs — helm never deletes these, still needed.
+    - kubectl delete pvc data-database-0 --ignore-not-found
+
+    # BUG: slow-service-data was already deleted by helm uninstall --wait above.
+    # No --ignore-not-found so the error surfaces the way Ben sees it.
+    - kubectl delete pvc slow-service-data
+
+dev:
+  backend:
+    image: python:3.11-slim
+    # --reload is on. Any file save via okteto sync restarts uvicorn,
+    # killing pytest mid-run.
+    command: sh -c "PYTHONPATH=/app-deps python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+    sync:
+      - ./backend:/app
+    workdir: /app
+
+  worker:
+    image: python:3.11-slim
+    command: sh -c "PYTHONPATH=/app-deps python /app/worker.py"
+    sync:
+      - ./worker:/app
+    workdir: /app

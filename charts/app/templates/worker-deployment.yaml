@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      initContainers:
+        - name: install-deps
+          image: {{ .Values.worker.image }}
+          command:
+            - sh
+            - -c
+            - pip install httpx --quiet -t /app-deps
+          volumeMounts:
+            - name: app-deps
+              mountPath: /app-deps
+        - name: copy-code
+          image: {{ .Values.worker.image }}
+          command:
+            - sh
+            - -c
+            - cp /code-src/* /app/
+          volumeMounts:
+            - name: worker-code
+              mountPath: /code-src
+            - name: app-writable
+              mountPath: /app
+      containers:
+        - name: worker
+          image: {{ .Values.worker.image }}
+          command:
+            - sh
+            - -c
+            - PYTHONPATH=/app-deps python /app/worker.py
+          workingDir: /app
+          env:
+            - name: BACKEND_URL
+              value: "http://backend:8000"
+          volumeMounts:
+            - name: app-writable
+              mountPath: /app
+            - name: app-deps
+              mountPath: /app-deps
+      volumes:
+        - name: worker-code
+          configMap:
+            name: worker-code
+        - name: app-writable
+          emptyDir: {}
+        - name: app-deps
+          emptyDir: {}

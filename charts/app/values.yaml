@@ -1,0 +1,19 @@
+backend:
+  image: python:3.11-slim
+  replicas: 1
+
+worker:
+  image: python:3.11-slim
+  replicas: 1
+
+slow_service:
+  image: alpine:3.18
+  startupDelaySeconds: 200
+
+database:
+  image: alpine:3.18
+  storage: 1Gi
+
+storage:
+  slow_service: 1Gi
+  worker: 1Gi

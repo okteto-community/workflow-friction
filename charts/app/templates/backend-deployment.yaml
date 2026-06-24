@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  labels:
+    app: backend
+spec:
+  replicas: {{ .Values.backend.replicas }}
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      initContainers:
+        - name: install-deps
+          image: {{ .Values.backend.image }}
+          command:
+            - sh
+            - -c
+            - pip install fastapi uvicorn httpx pydantic --quiet -t /app-deps
+          volumeMounts:
+            - name: app-deps
+              mountPath: /app-deps
+        - name: copy-code
+          image: {{ .Values.backend.image }}
+          command:
+            - sh
+            - -c
+            - |
+              cp /code-src/main.py /app/main.py
+              cp /code-src/load_test_data.py /app/load_test_data.py
+              cp /code-src/test_integration.py /app/test_integration.py
+          volumeMounts:
+            - name: app-code
+              mountPath: /code-src
+            - name: app-writable
+              mountPath: /app
+      containers:
+        - name: backend
+          image: {{ .Values.backend.image }}
+          # --reload is the hot reloading culprit. Any file save via okteto
+          # sync restarts the Python process, killing pytest mid-run.
+          command:
+            - sh
+            - -c
+            - PYTHONPATH=/app-deps python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+          ports:
+            - containerPort: 8000
+          workingDir: /app
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            failureThreshold: 12
+          volumeMounts:
+            - name: app-writable
+              mountPath: /app
+            - name: app-deps
+              mountPath: /app-deps
+      volumes:
+        - name: app-code
+          configMap:
+            name: backend-code
+        - name: app-writable
+          emptyDir: {}
+        - name: app-deps
+          emptyDir: {}

@@ -1,0 +1,66 @@
+deploy:
+  commands:
+    - helm upgrade --install app charts/app
+
+    # FIX #1: 5m timeout matches NSO's actual startup time.
+    # First wait for the pod to exist, then wait for it to be ready.
+    # helm returns as soon as the API accepts the resources — pods may not
+    # be scheduled yet, causing kubectl wait to fail with "no matching resources".
+    - kubectl wait --for=create pod -l app=slow-service --timeout=1m
+    - kubectl wait --for=condition=ready pod -l app=slow-service --timeout=5m
+
+    # Wait for backend to be ready.
+    - kubectl wait --for=create pod -l app=backend --timeout=1m
+    - kubectl wait --for=condition=ready pod -l app=backend --timeout=2m
+
+    # Ensure no dev session is active before exec-ing into the backend pod.
+    # okteto down is a no-op if nothing is running so this is always safe.
+    - okteto down -f okteto-fixed.yml
+
+    # Wait specifically for deploy/backend to have a ready replica — not just
+    # any pod with app=backend, since backend-okteto may still be terminating
+    # and would satisfy the label selector while deploy/backend is still at 0.
+    - kubectl rollout status deployment/backend --timeout=2m
+
+    # Seed test data — runs reliably now that dev session is guaranteed down.
+    - kubectl exec deploy/backend -c backend -- sh -c "PYTHONPATH=/app-deps python /app/load_test_data.py"
+
+destroy:
+  commands:
+    # FIX #2: --wait blocks until all helm-managed resources are fully deleted.
+    - helm uninstall app --wait
+
+    # FIX #3: slow-service-data line removed — helm uninstall --wait already handles it.
+
+    # StatefulSet PVCs still need explicit deletion.
+    - kubectl delete pvc data-database-0 --ignore-not-found
+
+test:
+  backend-tests:
+    image: python:3.11-slim
+    context: ./backend
+    commands:
+      - pip install pytest httpx --quiet
+      # Use the FQDN to reach the backend service from the BuildKit namespace.
+      # Short names like 'backend' only resolve within the same namespace —
+      # okteto test runs in a different namespace so requires the full address.
+      - BACKEND_URL=http://backend.${OKTETO_NAMESPACE}.svc.cluster.local:8000 pytest test_integration.py -v
+
+dev:
+  backend:
+    image: python:3.11-slim
+    command: sh -c "PYTHONPATH=/app-deps python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+    persistentVolume:
+      enabled: false
+    sync:
+      - ./backend:/app
+    workdir: /app
+
+  worker:
+    image: python:3.11-slim
+    command: sh -c "PYTHONPATH=/app-deps python /app/worker.py"
+    persistentVolume:
+      enabled: false
+    sync:
+      - ./worker:/app
+    workdir: /app
